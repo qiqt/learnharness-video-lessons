@@ -1,0 +1,12 @@
+{
+  "apiVersion": 1,
+  "id": "video-lessons",
+  "name": "Video Lessons",
+  "version": "2.0.1",
+  "minAppVersion": "0.7.0",
+  "description": "Watch YouTube or local videos, read their transcripts, and save clips and notes.",
+  "main": "main.js",
+  "backend": "backend.cjs",
+  "styles": "styles.css",
+  "author": "qiqt"
+}
