@@ -16,7 +16,13 @@ There is no build step. When updating, replace `dist/`, keep `data/`, and restar
 - Select transcript text to save a clip or ask about it in a lesson. **Capture frame** can use a YouTube preview image when an exact frame is unavailable.
 - Use **Save to Library** to write a Markdown copy to one of your Library's subject folders.
 
-For files on your computer or YouTube videos without captions, install Whisper from the plugin. It needs Python 3.10 or later and downloads its tools and model files. It can run on the CPU or with a supported NVIDIA GPU. FFmpeg helps with frame capture and media that Whisper cannot read directly. YouTube downloads still need internet access. Files over 60 MB open in your system player.
+## Requirements
+
+The ZIP is ready to install in LearnHarness. Watching YouTube, reading available captions, and saving clips and notes use the app and an internet connection. Those features need no separate runtime, model download, or API key. The plugin uses JavaScript in LearnHarness and reads captions from YouTube.
+
+To transcribe a local file or a YouTube video without captions, install Whisper from the plugin. You need Python 3.10 or later. The installer downloads `faster-whisper` and `yt-dlp`, and the first transcription downloads the Whisper `small` model. Transcription runs on the CPU or a supported NVIDIA GPU. FFmpeg is a separate optional install for frame capture and files the built-in decoder cannot read. Local files over 60 MB open in your system player.
+
+If you use a transcript or frame in a lesson, LearnHarness uses the model you've configured for lessons.
 
 ## Tests
 
