@@ -93,7 +93,7 @@
 
 .vles-btn[hidden], .vles-sidebar[hidden], .vles-quote[hidden], .vles-message[hidden],
 .vles-select[hidden], .vles-player-wrap[hidden], .vles-frame-preview[hidden],
-.vles-pl-nav[hidden], .vles-crop-box[hidden] { display: none; }
+.vles-pl-nav[hidden], .vles-crop-box[hidden], .vles-search[hidden], .vles-follow-toggle[hidden] { display: none; }
 
 .vles-player-wrap {
 	margin: 12px 0 4px; border: 1px solid var(--border, #333); border-radius: 10px;

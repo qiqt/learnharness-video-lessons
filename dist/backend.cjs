@@ -20,6 +20,7 @@ const READ_CAP = 22000;
 const LOCAL_MEDIA_EXT = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.mp3', '.wav', '.m4a', '.ogg']);
 const CLIP_COLORS = new Set(['yellow', 'green', 'blue', 'pink']);
 const MEDIA_RANGE_CAP = 2 * 1024 * 1024;
+const NO_LOCAL_TRANSCRIPT = 'This file has no transcript yet. Open it in Video Lessons and choose Transcribe with Whisper.';
 
 const shortId = value => crypto.createHash('sha1').update(String(value)).digest('hex').slice(0, 10);
 const now = () => new Date().toISOString();
@@ -160,13 +161,13 @@ exports.activate = ctx => {
       filePath: videoData.filePath || prev.filePath || null,
       title: videoData.title,
       channel: videoData.channel || '',
-      durationSec: videoData.durationSec || 0,
+      durationSec: videoData.durationSec || prev.durationSec || 0,
       thumbnail: videoData.thumbnail || '',
       chaptersCount: (videoData.chapters || []).length,
       segmentsCount: (videoData.segments || []).length,
-      language: videoData.language || { code: 'en', name: 'English', auto: false },
+      language: videoData.language || (videoData.source === 'file' ? null : { code: 'en', name: 'English', auto: false }),
       availableLanguages: videoData.availableLanguages || [],
-      transcribedBy: videoData.transcribedBy || 'youtube',
+      transcribedBy: videoData.transcribedBy || (videoData.source === 'file' ? '' : 'youtube'),
       fetchedAt: videoData.fetchedAt || now(),
       lastSec: typeof prev.lastSec === 'number' ? prev.lastSec : 0,
       watched: Boolean(prev.watched),
@@ -192,13 +193,27 @@ exports.activate = ctx => {
     return match ? match.videoId : null;
   };
 
+  const localVideoDetails = filePath => {
+    if (!fs.statSync(filePath, { throwIfNoEntry: false })?.isFile()) throw new Error(`File not found: ${filePath}`);
+    const videoId = `loc_${shortId(filePath.toLowerCase())}`;
+    const saved = getIndex()[videoId];
+    return {
+      source: 'file',
+      videoId,
+      filePath,
+      title: saved?.title || path.basename(filePath, path.extname(filePath)),
+      channel: saved?.channel || path.basename(path.dirname(filePath)),
+      durationSec: saved?.durationSec || 0,
+    };
+  };
+
   const ensureVideo = async (urlOrId, options = {}) => {
     const raw = String(urlOrId || '').trim();
     const existingId = resolveVideoId(raw);
     if (existingId && existingId.startsWith('loc_')) {
       const existing = readTranscript(existingId);
       if (existing) return existing;
-      throw new Error('Local video transcript not found.');
+      throw new Error('Local video not found.');
     }
     const videoId = extractVideoId(raw);
     if (!videoId) throw new Error('Pass a valid YouTube URL, 11-character video ID, or saved local video ID.');
@@ -230,10 +245,9 @@ exports.activate = ctx => {
         try { meta = await fetchYouTubeVideo(videoId, { allowNoCaptions: true, signal: ctx.signal }); } catch { /* ok */ }
       }
     } else {
-      const unquoted = String(target || '').trim().replace(/^"(.*)"$/, '$1');
-      if (!fs.existsSync(unquoted) || !fs.statSync(unquoted).isFile()) throw new Error(`File not found: ${unquoted}`);
-      target = unquoted;
-      videoId = `loc_${shortId(target.toLowerCase())}`;
+      target = String(target || '').trim().replace(/^"(.*)"$/, '$1');
+      meta = localVideoDetails(target);
+      videoId = meta.videoId;
     }
 
     const res = await whisper.transcribe({
@@ -307,9 +321,11 @@ exports.activate = ctx => {
     const clips = getClips()[v.videoId] || [];
     const lines = [
       `Video: "${v.title}" by ${v.channel || 'Unknown'} (${formatTimestamp(v.durationSec)})`,
-      `${v.url ? `URL: ${v.url} | ` : ''}ID: [${v.videoId}] | Language: ${v.language.name} | Segments: ${v.segments.length}`,
+      `${v.url ? `URL: ${v.url} | ` : ''}ID: [${v.videoId}] | Language: ${v.language?.name || 'Unknown'} | Segments: ${v.segments.length}`,
     ];
-    if (v.chapters && v.chapters.length) {
+    if (!v.segments.length && v.source === 'file') {
+      lines.push('', NO_LOCAL_TRANSCRIPT);
+    } else if (v.chapters && v.chapters.length) {
       lines.push('', 'Chapters:');
       for (const ch of v.chapters) {
         lines.push(`- Chapter ${ch.index} [${formatTimestamp(ch.startSec)}–${formatTimestamp(ch.endSec)}]: ${ch.title}`);
@@ -330,7 +346,7 @@ exports.activate = ctx => {
   const makeTools = context => [{
     name: 'video_list',
     label: 'List saved videos',
-    description: "List YouTube & local videos saved in Video Lessons (with transcripts, playlists, and saved clips) plus YouTube videos waiting in the learner's Library Inbox.",
+    description: "List videos, playlists, and saved clips in Video Lessons, plus YouTube videos waiting in the learner's Library Inbox.",
     parameters: {
       type: 'object',
       properties: {
@@ -352,14 +368,16 @@ exports.activate = ctx => {
 
       const lines = [];
       if (saved.length) {
-        lines.push('Saved video transcripts:');
+        lines.push('Saved videos:');
         for (const v of saved.slice(0, 30)) {
           const cCount = (clips[v.videoId] || []).length;
-          const extras = [formatTimestamp(v.durationSec)];
+          const extras = [];
+          if (v.durationSec) extras.push(formatTimestamp(v.durationSec));
+          if (!v.segmentsCount) extras.push('No transcript yet');
           if (v.chaptersCount) extras.push(`${v.chaptersCount} chapters`);
           if (cCount) extras.push(`${cCount} clips`);
           if (v.lastSec > 0) extras.push(`at ${formatTimestamp(v.lastSec)}`);
-          lines.push(`- [${v.videoId}] ${v.title} — ${v.channel} (${extras.join(', ')})`);
+          lines.push(`- [${v.videoId}] ${v.title} — ${v.channel}${extras.length ? ` (${extras.join(', ')})` : ''}`);
         }
       }
       if (playlists.length) {
@@ -404,6 +422,7 @@ exports.activate = ctx => {
       if (input.outline) {
         return reply(formatVideoOutline(v), { summary: `Video outline: ${v.title}`, title: v.title, videoId: v.videoId });
       }
+      if (!v.segments.length && v.source === 'file') throw new Error(NO_LOCAL_TRANSCRIPT);
 
       let segs = v.segments;
       let scopeLabel = 'full transcript';
@@ -465,6 +484,7 @@ exports.activate = ctx => {
       const needle = String(input.query || '').trim().toLowerCase();
       if (input.video) {
         const v = await ensureVideo(input.video, { signal });
+        if (!v.segments.length && v.source === 'file') throw new Error(NO_LOCAL_TRANSCRIPT);
         const hits = [];
         let total = 0;
         for (const s of v.segments) {
@@ -570,6 +590,19 @@ exports.activate = ctx => {
     const refresh = Boolean(input && input.refresh);
     const autoWhisper = Boolean(input && input.autoWhisper);
 
+    const filePath = raw.replace(/^"(.*)"$/, '$1');
+    if (path.isAbsolute(filePath)) {
+      const local = localVideoDetails(filePath);
+      const saved = readTranscript(local.videoId);
+      if (saved) return { kind: 'video', video: saved };
+      if (!LOCAL_MEDIA_EXT.has(path.extname(filePath).toLowerCase())) {
+        throw new Error('Choose a supported video or audio file (MP4, MKV, WebM, MOV, M4V, MP3, WAV, M4A, or OGG).');
+      }
+      const video = { ...local, segments: [], chapters: [] };
+      upsertVideo(video);
+      return { kind: 'video', video };
+    }
+
     // Detect if user pasted a playlist URL (without a specific video ID or explicit playlist mode)
     const plId = extractPlaylistId(raw);
     const vidId = extractVideoId(raw);
@@ -580,13 +613,6 @@ exports.activate = ctx => {
       savePlaylists(all);
       changed();
       return { kind: 'playlist', playlist: pl };
-    }
-
-    // Detect if user pasted a local video/audio path
-    const unquoted = raw.replace(/^"(.*)"$/, '$1');
-    if (path.isAbsolute(unquoted) && fs.existsSync(unquoted)) {
-      const v = await transcribeWithWhisper({ source: 'file', target: unquoted, lang });
-      return { kind: 'video', video: v };
     }
 
     try {
@@ -631,7 +657,7 @@ exports.activate = ctx => {
     const videoId = resolveVideoId(input && input.videoId);
     if (!videoId) throw new Error('Invalid video ID.');
     const v = readTranscript(videoId);
-    if (!v) throw new Error('Transcript not found. Fetch the video first.');
+    if (!v) throw new Error('Video not found. Open the video first.');
     const idx = getIndex();
     const row = idx[videoId] || {};
     const clips = (getClips()[videoId] || []).slice().sort((a, b) => a.startSec - b.startSec);
@@ -644,6 +670,7 @@ exports.activate = ctx => {
     } catch { /* ignore */ }
     return {
       ...v,
+      durationSec: row.durationSec || v.durationSec,
       lastSec: typeof row.lastSec === 'number' ? row.lastSec : 0,
       watched: Boolean(row.watched),
       clips,
@@ -663,6 +690,9 @@ exports.activate = ctx => {
     if (!row) throw new Error('Video not found.');
     const sec = Math.max(0, Math.floor(Number(input.lastSec) || 0));
     row.lastSec = sec;
+    if (row.source === 'file' && Number.isFinite(input.durationSec) && input.durationSec > 0) {
+      row.durationSec = input.durationSec;
+    }
     if (typeof input.watched === 'boolean') row.watched = input.watched;
     row.lastAt = now();
     saveIndex(idx);
@@ -846,7 +876,11 @@ exports.activate = ctx => {
 
   ctx.handle('whisper-status', () => whisper.getStatus());
   ctx.handle('whisper-install', () => {
-    void whisper.install(() => changed()).catch(() => {});
+    void whisper.install(changed).catch(() => {});
+    return whisper.getStatus();
+  });
+  ctx.handle('whisper-enable-gpu', () => {
+    void whisper.installGpu(changed).catch(() => {});
     return whisper.getStatus();
   });
 

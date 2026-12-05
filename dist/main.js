@@ -273,7 +273,7 @@ export function activate(ctx) {
       input.setAttribute('aria-label', 'YouTube video, playlist URL, or local video file path');
       input.value = urlDraft;
       input.addEventListener('input', () => { urlDraft = input.value; });
-      const fetchBtn = el(doc, 'button', 'vles-btn is-primary', 'Fetch');
+      const fetchBtn = el(doc, 'button', 'vles-btn is-primary', 'Open');
       fetchBtn.type = 'submit';
       form.append(input, fetchBtn);
       form.addEventListener('submit', async ev => {
@@ -281,7 +281,7 @@ export function activate(ctx) {
         const url = urlDraft.trim();
         if (!url || fetchBtn.disabled) return;
         fetchBtn.disabled = true;
-        fetchBtn.textContent = 'Fetching…';
+        fetchBtn.textContent = 'Opening…';
         try {
           const res = await ctx.call('video-fetch', { url });
           urlDraft = '';
@@ -289,11 +289,10 @@ export function activate(ctx) {
         } catch (err) {
           say(errorText(err), 'error');
         } finally {
-          if (fetchBtn.isConnected) { fetchBtn.disabled = false; fetchBtn.textContent = 'Fetch'; }
+          if (fetchBtn.isConnected) { fetchBtn.disabled = false; fetchBtn.textContent = 'Open'; }
         }
       });
       root.append(form);
-      root.append(el(doc, 'p', 'vles-hint', 'Paste a YouTube link, a playlist link, or the path to a local media file. Local files need Whisper.'));
 
       // Captionless video 1-click Whisper offer
       if (noCaptionsOffer) {
@@ -345,7 +344,7 @@ export function activate(ctx) {
         } else if (w.installing) {
           const pct = Math.max(5, Math.min(100, w.progress || 5));
           wBar.append(
-            el(doc, 'div', 'vles-whisper-text', `Installing local Whisper: ${w.stage || 'working…'} (${pct}%)`),
+            el(doc, 'div', 'vles-whisper-text', w.stage || 'Setting up Whisper…'),
             (() => {
               const track = el(doc, 'div', 'vles-prog');
               const fill = el(doc, 'div', 'vles-prog-fill');
@@ -357,10 +356,17 @@ export function activate(ctx) {
         } else if (w.installed) {
           const badge = w.gpuEnabled && w.gpuName ? `GPU: ${w.gpuName}` : 'CPU';
           wBar.append(el(doc, 'span', 'vles-meta', `Whisper is ready (${badge}).`));
+          if (w.gpuName && !w.gpuEnabled) {
+            if (w.error) wBar.append(el(doc, 'span', 'vles-meta', `GPU setup failed. ${w.error}`));
+            const gpuButton = actionButton('Enable GPU (CUDA)', 'Starting…', async () => {
+              await ctx.call('whisper-enable-gpu');
+              await load();
+            });
+            gpuButton.title = `Download CUDA libraries to run Whisper on your ${w.gpuName}`;
+            wBar.append(gpuButton);
+          }
         } else {
-          const hint = w.gpuName
-            ? `Install Whisper to transcribe videos on your ${w.gpuName}.`
-            : 'Install Whisper to transcribe local files and YouTube videos without captions.';
+          const hint = 'Install Whisper to transcribe local files and YouTube videos without captions.';
           wBar.append(
             el(doc, 'span', 'vles-meta', w.error ? `Whisper install failed: ${w.error}` : hint),
             actionButton('Install local Whisper', 'Starting…', async () => {
@@ -492,12 +498,12 @@ export function activate(ctx) {
         root.append(plSec);
       }
 
-      // Saved video transcripts
+      // Saved videos
       const saved = state.videos.filter(matches);
       const savedSec = el(doc, 'section', 'vles-section');
-      savedSec.append(el(doc, 'h2', 'vles-heading', `Saved transcripts (${saved.length})`));
+      savedSec.append(el(doc, 'h2', 'vles-heading', `Saved videos (${saved.length})`));
       if (!state.videos.length) {
-        savedSec.append(el(doc, 'p', 'vles-empty', 'No fetched videos yet. Paste a YouTube link, playlist, or local .mp4 path above.'));
+        savedSec.append(el(doc, 'p', 'vles-empty', 'No saved videos yet.'));
       } else if (!saved.length) {
         savedSec.append(el(doc, 'p', 'vles-empty', 'No saved videos match that title filter.'));
       }
@@ -511,7 +517,8 @@ export function activate(ctx) {
           thumb.addEventListener('click', () => openTranscript(v.videoId, v.lastSec || 0));
           row.append(thumb);
         } else {
-          const ph = el(doc, 'div', 'vles-thumb vles-thumb-local', v.source === 'file' ? 'MP4' : 'VID');
+          const ext = v.filePath?.split('.').pop().toUpperCase();
+          const ph = el(doc, 'div', 'vles-thumb vles-thumb-local', ext || 'VID');
           ph.addEventListener('click', () => openTranscript(v.videoId, v.lastSec || 0));
           row.append(ph);
         }
@@ -530,9 +537,11 @@ export function activate(ctx) {
         main.append(titleEl, el(doc, 'div', 'vles-meta', meta.join(' · ')));
 
         const actions = el(doc, 'div', 'vles-actions');
-        actions.append(button('Read & watch', () => openTranscript(v.videoId, v.lastSec || 0)));
+        actions.append(button(v.segmentsCount ? 'Read & watch' : 'Open', () => openTranscript(v.videoId, v.lastSec || 0)));
         if (v.chatId) actions.append(button('Open lesson', () => ctx.app.openSession(v.chatId)));
-        actions.append(actionButton('Teach me', 'Starting…', () => startLesson(teachPromptFor(v), v.videoId), v.chatId ? 'vles-btn is-quiet' : 'vles-btn is-primary is-compact'));
+        if (v.segmentsCount) {
+          actions.append(actionButton('Teach me', 'Starting…', () => startLesson(teachPromptFor(v), v.videoId), v.chatId ? 'vles-btn is-quiet' : 'vles-btn is-primary is-compact'));
+        }
         if (v.url || v.filePath) {
           actions.append(actionButton(v.source === 'file' ? 'File' : 'YouTube', 'Opening…', () => ctx.call('open-external', { url: v.url || v.filePath }), 'vles-btn is-quiet'));
         }
@@ -586,22 +595,10 @@ export function activate(ctx) {
             const main = el(doc, 'div', 'vles-main');
             main.append(el(doc, 'div', 'vles-title', lv.title), el(doc, 'div', 'vles-meta', `${lv.subject} · ${lv.sizeMb} MB`));
             const actions = el(doc, 'div', 'vles-actions');
-            actions.append(actionButton(
-              w && w.installed ? 'Transcribe & study' : 'Install Whisper first',
-              'Transcribing…',
-              async () => {
-                if (!w || !w.installed) {
-                  await ctx.call('whisper-install');
-                  await load();
-                  say('Installing local Whisper… once ready, click Transcribe & study again.');
-                  return;
-                }
-                const v = await ctx.call('video-transcribe', { filePath: lv.filePath });
-                await load();
-                openTranscript(v.videoId, 0);
-              },
-              'vles-btn',
-            ));
+            actions.append(actionButton('Open', 'Opening…', async () => {
+              const res = await ctx.call('video-fetch', { url: lv.filePath });
+              await handleFetchResult(res);
+            }));
             row.append(ph, main, actions);
             locSec.append(row);
           }

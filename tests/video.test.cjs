@@ -116,6 +116,29 @@ const backend = require('../dist/backend.cjs');
   handlers['video-remove']({ videoId: 'CZvfuNfdc1M' });
   assert.strictEqual(handlers.state().videos.length, 0);
 
+  // Opening a local file does not create the Whisper environment.
+  const filePath = path.join(fakeLibraryRoot, 'Game AI', 'Local clip.mp4');
+  const mediaBytes = Buffer.from('local media test bytes');
+  fs.writeFileSync(filePath, mediaBytes);
+  assert.strictEqual(handlers.state().localLibraryVideos[0].filePath, filePath);
+  const local = (await handlers['video-fetch']({ url: `"${filePath}"` })).video;
+  assert.strictEqual(local.filePath, filePath);
+  assert.deepStrictEqual(local.segments, []);
+  assert.strictEqual(handlers.state().localLibraryVideos.length, 0);
+  assert(!fs.existsSync(path.join(dataDirectory, 'whisper')));
+  const media = handlers['local-media-data']({ videoId: local.videoId });
+  assert.strictEqual(media.mimeType, 'video/mp4');
+  assert.deepStrictEqual(Buffer.from(media.data, 'base64'), mediaBytes);
+  handlers['video-position']({ videoId: local.videoId, lastSec: 8, durationSec: 22.5 });
+  assert.strictEqual((await handlers['video-fetch']({ url: filePath })).video.videoId, local.videoId);
+  const localReader = handlers['video-open']({ videoId: local.videoId });
+  assert.strictEqual(localReader.lastSec, 8);
+  assert.strictEqual(localReader.durationSec, 22.5);
+  const localOutline = await T.video_transcript.execute('5', { video: local.videoId, outline: true }, controller.signal);
+  assert.match(localOutline.content[0].text, /no transcript yet/);
+  await assert.rejects(T.video_transcript.execute('6', { video: local.videoId }, controller.signal), /no transcript yet/);
+  await assert.rejects(handlers['video-transcribe']({ filePath }), /not installed/);
+
   controller.abort();
   fs.rmSync(tempRoot, { recursive: true, force: true });
   console.log('ALL VIDEO LESSONS V2 TESTS PASSED');

@@ -13,19 +13,22 @@ There is no build step. When updating, replace `dist/`, keep `data/`, and restar
 ## Use it
 
 - Paste a YouTube video or playlist link in **Video Lessons**. YouTube supplies the captions when they're available.
+- Paste the path to a local video or audio file, or open one from your Library. You can play it right away and add a transcript later.
 - Select transcript text to save a clip or ask about it in a lesson. **Capture frame** can use a YouTube preview image when an exact frame is unavailable.
 - Use **Save to Library** to write a Markdown copy to one of your Library's subject folders.
 
 ## Requirements
 
-The ZIP is ready to install in LearnHarness. Watching YouTube, reading available captions, and saving clips and notes use the app and an internet connection. Those features need no separate runtime, model download, or API key. The plugin uses JavaScript in LearnHarness and reads captions from YouTube.
+The ZIP is ready to install in LearnHarness. Playing local files, watching YouTube, and reading available YouTube captions need no separate runtime, model download, or API key. YouTube requires an internet connection. Local files over 60 MB and formats the built-in player cannot decode can be opened in your system player.
 
-To transcribe a local file or a YouTube video without captions, install Whisper from the plugin. You need Python 3.10 or later. The installer downloads `faster-whisper` and `yt-dlp`, and the first transcription downloads the Whisper `small` model. Transcription runs on the CPU or a supported NVIDIA GPU. FFmpeg is a separate optional install for frame capture and files the built-in decoder cannot read. Local files over 60 MB open in your system player.
+To add a transcript, choose **Transcribe with Whisper**. If Whisper is missing, choose **Install Whisper** first. You need Python 3.10 or later. Setup downloads `faster-whisper` and `yt-dlp`, and the first transcription downloads the Whisper `small` model from Hugging Face.
+
+Whisper runs on the CPU by default. To use a supported NVIDIA GPU, choose **Enable GPU (CUDA)** on the Video Lessons home screen after installing Whisper. That step downloads the CUDA libraries. FFmpeg is optional for frame capture and for transcribing files that Whisper's built-in decoder cannot read.
 
 If you use a transcript or frame in a lesson, LearnHarness uses the model you've configured for lessons.
 
 ## Tests
 
-Run `node tests/video.test.cjs` and `node tests/e2e-browser.mjs` with Node.js 22 or later. These tests use live YouTube videos and playlists. Set `CHROME_PATH` if Chrome is installed somewhere other than the default Windows location.
+Run `node --test tests/whisper.test.cjs`, `node tests/video.test.cjs`, and `node tests/e2e-browser.mjs` with Node.js 22 or later. The video and browser tests use live YouTube videos and playlists. Set `CHROME_PATH` if Chrome is installed somewhere other than the default Windows location.
 
 Run `node pack.cjs` on Windows to make an install ZIP. Saved transcripts, notes and models live in `data/`.

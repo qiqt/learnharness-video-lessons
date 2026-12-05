@@ -102,7 +102,7 @@ export function mountVideoReader({
   // Top sticky header
   const stickyHead = el(doc, 'div', 'vles-sticky-head');
   const bar = el(doc, 'div', 'vles-rbar');
-  const titleEl = el(doc, 'div', 'vles-rtitle', 'Loading transcript…');
+  const titleEl = el(doc, 'div', 'vles-rtitle', 'Opening video…');
   const nav = el(doc, 'div', 'vles-rnav');
   const backBtn = button('← Videos', () => leave(), 'vles-btn');
   const playlistNav = el(doc, 'div', 'vles-pl-nav');
@@ -111,6 +111,7 @@ export function mountVideoReader({
   stickyHead.append(bar);
 
   const status = el(doc, 'div', 'vles-message');
+  status.setAttribute('role', 'status');
   status.hidden = true;
   const tell = (text, tone = 'info') => {
     status.hidden = !text;
@@ -232,6 +233,7 @@ export function mountVideoReader({
   let localMediaEl = null;
   let localBlobUrl = null;
   let playerTimeLabel = null;
+  let followToggle = null;
   let cropOverlay = null;
 
   const markUserScroll = () => { lastUserScrollAt = Date.now(); };
@@ -270,6 +272,7 @@ export function mountVideoReader({
     const asked = questionInput.value.trim();
     const label = video.source === 'file' ? `local video "${video.title}"` : `YouTube video "${video.title}" (${video.url})`;
     const parts = [`I am studying the ${label} [id: ${video.videoId}].`];
+    if (!video.segments.length) parts.push('This file has no transcript yet.');
     const images = [];
     if (attachedFrame && attachedFrame.base64) {
       images.push({ type: 'image', data: attachedFrame.base64, mimeType: 'image/png' });
@@ -284,7 +287,9 @@ export function mountVideoReader({
     if (asked) {
       parts.push(asked);
     } else if (attachedFrame) {
-      parts.push('Explain what is shown on this frame/slide and connect it to what the speaker is explaining.');
+      parts.push(video.segments.length
+        ? 'Explain what is shown in this frame and connect it to what the speaker is explaining.'
+        : 'Explain what is shown in this frame.');
     } else if (quote) {
       parts.push('Explain this part clearly and connect it to the rest of the video (use video_transcript if you need surrounding context).');
     } else {
@@ -296,6 +301,10 @@ export function mountVideoReader({
   ask.addEventListener('submit', async ev => {
     ev.preventDefault();
     if (!video || askNewBtn.disabled) return;
+    if (!video.segments.length && !attachedFrame && !questionInput.value.trim()) {
+      tell('Enter a question or capture a frame.');
+      return;
+    }
     askNewBtn.disabled = true;
     askNewBtn.textContent = 'Starting…';
     try {
@@ -337,7 +346,9 @@ export function mountVideoReader({
       video.watched = true;
       updateWatchedBtn();
     }
-    void ctx.call('video-position', { videoId: video.videoId, lastSec: sec, watched: video.watched }).catch(() => {});
+    void ctx.call('video-position', {
+      videoId: video.videoId, lastSec: sec, watched: video.watched, durationSec: video.durationSec,
+    }).catch(() => {});
   };
 
   const schedulePersistPosition = () => {
@@ -366,6 +377,7 @@ export function mountVideoReader({
     if (playerTimeLabel && video) {
       playerTimeLabel.textContent = `${formatTs(currentSec)} / ${formatTs(video.durationSec)}`;
     }
+    schedulePersistPosition();
     if (!segNodes.length) return;
     let found = -1;
     for (let i = 0; i < segNodes.length; i++) {
@@ -394,7 +406,6 @@ export function mountVideoReader({
         }
       }
     }
-    schedulePersistPosition();
   }
 
   // Embedded Player (YouTube postMessage + Local HTML5 <video>/<audio>)
@@ -447,21 +458,25 @@ export function mountVideoReader({
 
   async function mountLocalMedia(startAt) {
     const isAudio = video.filePath && AUDIO_EXTS.has(video.filePath.slice(video.filePath.lastIndexOf('.')).toLowerCase());
-    const loader = el(doc, 'div', 'vles-player-loading', 'Loading local video…');
+    const loader = el(doc, 'div', 'vles-player-loading', 'Loading file…');
+    const showSystemPlayer = (node, message) => {
+      loader.textContent = message;
+      loader.append(' ', button('Open in system player', () => void ctx.call('open-external', { url: video.filePath }).catch(fail)));
+      if (node !== loader) node.replaceWith(loader);
+    };
     playerWrap.append(loader);
     try {
       const first = await ctx.call('local-media-data', { videoId: video.videoId, start: 0, length: 2 * 1024 * 1024 });
-      if (!live()) return;
+      if (!live() || !loader.isConnected) return;
       if (first.tooLarge) {
-        loader.textContent = `This file is ${(first.size / (1024 * 1024)).toFixed(0)} MB. Use your system player for files over 60 MB.`;
-        loader.append(' ', button('Open in system player', () => void ctx.call('open-external', { url: video.filePath }).catch(fail), 'vles-btn'));
+        showSystemPlayer(loader, `This file is ${(first.size / (1024 * 1024)).toFixed(0)} MB. Use your system player for files over 60 MB.`);
         return;
       }
       const chunks = [base64ToUint8Array(first.data)];
       let offset = chunks[0].byteLength;
       while (offset < first.size) {
         const next = await ctx.call('local-media-data', { videoId: video.videoId, start: offset, length: 2 * 1024 * 1024 });
-        if (!live()) return;
+        if (!live() || !loader.isConnected) return;
         const arr = base64ToUint8Array(next.data);
         if (!arr.byteLength) break;
         chunks.push(arr);
@@ -474,15 +489,34 @@ export function mountVideoReader({
       media.preload = 'metadata';
       media.src = localBlobUrl;
       media.addEventListener('loadedmetadata', () => {
-        if (startAt > 0 && startAt < (media.duration || Infinity)) media.currentTime = startAt;
+        if (!live() || localMediaEl !== media) return;
+        if (startAt > 0 && startAt < media.duration) media.currentTime = startAt;
+        if (Number.isFinite(media.duration) && media.duration > 0 && video.durationSec !== media.duration) {
+          video.durationSec = media.duration;
+          syncTimeUI(media.currentTime, { allowAutoScroll: false });
+          persistPosition(true);
+          renderSegments();
+        }
       }, { once: true });
-      media.addEventListener('timeupdate', () => syncTimeUI(media.currentTime, { allowAutoScroll: true }));
+      media.addEventListener('error', () => {
+        if (!live() || localMediaEl !== media) return;
+        localMediaEl = null;
+        isPlaying = false;
+        showSystemPlayer(media, 'This file could not play in Video Lessons.');
+      }, { once: true });
+      media.addEventListener('timeupdate', () => {
+        if (live() && localMediaEl === media) syncTimeUI(media.currentTime, { allowAutoScroll: true });
+      });
       media.addEventListener('play', () => { isPlaying = true; });
-      media.addEventListener('pause', () => { isPlaying = false; persistPosition(true); });
+      media.addEventListener('pause', () => {
+        if (!live() || localMediaEl !== media) return;
+        isPlaying = false;
+        persistPosition(true);
+      });
       localMediaEl = media;
       loader.replaceWith(media);
     } catch (err) {
-      if (live()) loader.textContent = `Could not play this file here (${errorText(err)}).`;
+      if (live() && loader.isConnected) showSystemPlayer(loader, `Could not open this file. ${errorText(err)}`);
     }
   }
 
@@ -526,19 +560,20 @@ export function mountVideoReader({
     // Player mini-controls strip
     const strip = el(doc, 'div', 'vles-player-bar');
     playerTimeLabel = el(doc, 'span', 'vles-player-time', `${formatTs(currentSec)} / ${formatTs(video.durationSec)}`);
-    const followLbl = el(doc, 'label', 'vles-follow-toggle');
+    followToggle = el(doc, 'label', 'vles-follow-toggle');
+    followToggle.hidden = !video.segments.length;
     const followCb = el(doc, 'input');
     followCb.type = 'checkbox';
     followCb.checked = autoScroll;
     followCb.addEventListener('change', () => { autoScroll = followCb.checked; });
-    followLbl.append(followCb, ' Follow transcript');
+    followToggle.append(followCb, ' Follow transcript');
 
     const capBtn = actionButton('📷 Ask about this frame', 'Capturing…', () => captureCurrentFrame(), 'vles-btn', fail);
     const extBtn = button(video.source === 'file' ? 'Open file' : 'Open on YouTube at timestamp', () => {
       const target = video.source === 'file' ? video.filePath : `https://youtu.be/${video.videoId}?t=${Math.floor(currentSec)}`;
       void ctx.call('open-external', { url: target }).catch(fail);
     }, 'vles-btn is-quiet');
-    strip.append(playerTimeLabel, followLbl, capBtn, extBtn);
+    strip.append(playerTimeLabel, followToggle, capBtn, extBtn);
     playerWrap.append(strip);
   }
 
@@ -750,6 +785,72 @@ export function mountVideoReader({
 
   nav.append(playerBtn, sidebarBtn, searchInput, searchCount, prevMatchBtn, nextMatchBtn, langSelect, watchedBtn, saveLibSelect, fcBtn, teachBtn);
 
+  const transcriptOffer = el(doc, 'div', 'vles-offer');
+  const transcriptMessage = el(doc, 'div', 'vles-main');
+  transcriptMessage.setAttribute('role', 'status');
+  let transcriptBusy = false;
+  const transcriptButton = button('Transcribe with Whisper', async () => {
+    if (transcriptButton.disabled) return;
+    transcriptBusy = true;
+    tell('');
+    updateTranscriptOffer();
+    try {
+      if (!video.whisper.installed) {
+        await ctx.call('whisper-install');
+      } else {
+        const transcript = await ctx.call('video-transcribe', { filePath: video.filePath });
+        if (!live()) return;
+        video = { ...video, ...transcript, durationSec: video.durationSec || transcript.durationSec };
+        renderSegments();
+        tell('Transcript is ready.');
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      transcriptBusy = false;
+      if (live() && transcriptOffer.isConnected) await refreshWhisper();
+    }
+  }, 'vles-btn is-primary is-compact');
+  transcriptOffer.append(transcriptMessage, transcriptButton);
+
+  function updateTranscriptOffer() {
+    const w = video.whisper;
+    transcriptButton.disabled = w.installing || Boolean(w.activeJob) || transcriptBusy;
+    if (w.installing || w.activeJob || transcriptBusy) {
+      transcriptButton.hidden = true;
+      transcriptMessage.textContent = w.installing
+        ? (w.stage || 'Setting up Whisper…')
+        : (w.activeJob?.stage || 'Starting Whisper…');
+      return;
+    }
+    transcriptButton.hidden = false;
+    transcriptButton.textContent = w.installed ? 'Transcribe with Whisper' : 'Install Whisper';
+    transcriptMessage.textContent = !w.installed && w.error
+      ? w.error
+      : 'Add a transcript with Whisper.';
+  }
+
+  let whisperStatusRequest = 0;
+  async function refreshWhisper() {
+    const request = ++whisperStatusRequest;
+    try {
+      const whisper = await ctx.call('whisper-status');
+      if (!live() || request !== whisperStatusRequest || !transcriptOffer.isConnected) return;
+      video.whisper = whisper;
+      updateTranscriptOffer();
+    } catch (err) {
+      if (live() && request === whisperStatusRequest) {
+        updateTranscriptOffer();
+        fail(err);
+      }
+    }
+  }
+  const stopWhisperUpdates = ctx.onNotification(ev => {
+    if (transcriptOffer.isConnected && ev.topic === 'changed' && (!ev.pluginId || ev.pluginId === ctx.manifest.id)) {
+      void refreshWhisper();
+    }
+  });
+
   function jumpMatch(delta) {
     if (!matchEls.length) return;
     matchIdx = ((matchIdx + delta) % matchEls.length + matchEls.length) % matchEls.length;
@@ -888,6 +989,15 @@ export function mountVideoReader({
     segNodes = [];
     activeSegIndex = -1;
     if (!video) return;
+    const hasTranscript = video.segments.length > 0;
+    if (followToggle) followToggle.hidden = !hasTranscript;
+    questionInput.placeholder = hasTranscript
+      ? 'Select transcript text, capture a frame, or ask a question about the video'
+      : 'Capture a frame or ask a question';
+    searchInput.hidden = !hasTranscript;
+    teachBtn.hidden = !hasTranscript;
+    fcBtn.hidden = !hasTranscript;
+    saveLibSelect.hidden = !hasTranscript || !video.librarySubjects?.length;
 
     const metaCard = el(doc, 'div', 'vles-vhead');
     if (video.thumbnail) {
@@ -899,14 +1009,19 @@ export function mountVideoReader({
     const metaBox = el(doc, 'div', 'vles-main');
     const bits = [
       video.channel,
-      formatTs(video.durationSec),
+      video.durationSec ? formatTs(video.durationSec) : '',
       video.chapters.length ? `${video.chapters.length} chapters` : '',
-      `${video.segments.length} segments`,
+      hasTranscript ? `${video.segments.length} segments` : '',
       video.language && video.language.name,
     ].filter(Boolean);
     metaBox.append(el(doc, 'h1', 'vles-vtitle', video.title), el(doc, 'div', 'vles-meta', bits.join(' · ')));
     metaCard.append(metaBox);
     content.append(metaCard);
+    if (video.source === 'file' && !hasTranscript) {
+      updateTranscriptOffer();
+      content.append(transcriptOffer);
+      return;
+    }
 
     const chMap = new Map((video.chapters || []).map(c => [c.index, c]));
     let lastCh = -1;
@@ -1051,6 +1166,7 @@ export function mountVideoReader({
 
   const release = () => {
     persistPosition(true);
+    stopWhisperUpdates();
     win.clearTimeout(saveTimer);
     win.clearInterval(ytHandshakeTimer);
     if (cropOverlay) { cropOverlay.remove(); cropOverlay = null; }

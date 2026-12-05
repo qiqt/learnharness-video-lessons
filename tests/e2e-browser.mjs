@@ -13,12 +13,45 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const dir = path.resolve(import.meta.dirname, '..');
 const dist = path.join(dir, 'dist');
+// Keep the browser test independent of Python and model downloads.
+const whisperModule = require(path.join(dist, 'local-whisper.cjs'));
+const createWhisperManager = whisperModule.createWhisperManager;
+let whisperInstalled = false;
+let transcriptionCount = 0;
+whisperModule.createWhisperManager = options => {
+  const manager = createWhisperManager(options);
+  return {
+    ...manager,
+    getStatus: () => ({ ...manager.getStatus(), installed: whisperInstalled }),
+    install: async () => { whisperInstalled = true; },
+    transcribe: async () => {
+      transcriptionCount += 1;
+      return { device: 'cpu', language: 'en', durationSec: 4, cues: [{ startSec: 0, durSec: 2, text: 'A sample transcript.' }] };
+    },
+  };
+};
 const backend = require(path.join(dist, 'backend.cjs'));
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vles-e2e-root-'));
 const dataDirectory = path.join(tempRoot, 'video-lessons', 'data');
 const fakeLibrary = path.join(tempRoot, 'FakeLibrary');
 fs.mkdirSync(path.join(fakeLibrary, 'Game AI'), { recursive: true });
+const sampleRate = 8000;
+const sampleBytes = 2 * sampleRate * 4;
+const wav = Buffer.alloc(44 + sampleBytes);
+wav.write('RIFF', 0);
+wav.writeUInt32LE(wav.length - 8, 4);
+wav.write('WAVEfmt ', 8);
+wav.writeUInt32LE(16, 16);
+wav.writeUInt16LE(1, 20); // PCM
+wav.writeUInt16LE(1, 22); // Mono
+wav.writeUInt32LE(sampleRate, 24);
+wav.writeUInt32LE(2 * sampleRate, 28);
+wav.writeUInt16LE(2, 32);
+wav.writeUInt16LE(16, 34);
+wav.write('data', 36);
+wav.writeUInt32LE(sampleBytes, 40);
+fs.writeFileSync(path.join(fakeLibrary, 'Game AI', 'Local clip.wav'), wav);
 fs.mkdirSync(path.join(tempRoot, 'my-library', 'data'), { recursive: true });
 fs.writeFileSync(path.join(tempRoot, 'my-library', 'data', 'settings.json'), JSON.stringify({ libraryDir: fakeLibrary }), 'utf8');
 
@@ -115,7 +148,7 @@ try {
   };
   const send = (method, params = {}) => new Promise(r => { const id = nextId++; pending.set(id, r); socket.send(JSON.stringify({ id, method, params })); });
   const evalJs = async expr => {
-    const res = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    const res = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true });
     if (res.result?.exceptionDetails) throw new Error(res.result.exceptionDetails.exception?.description || res.result.exceptionDetails.text);
     return res.result?.result?.value;
   };
@@ -215,6 +248,42 @@ try {
   console.log('HOME CHECK:', homeCheck);
   assert(homeCheck.resumeText.includes('Where you left off'), 'Resume banner visible on Home');
   assert(homeCheck.hitCount >= 2, 'Cross-video search returned clickable hits');
+
+  // Open a file from Library and verify playback before any Whisper setup.
+  const localCheck = await evalJs(`(async () => {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const search = document.querySelector('.vles-home-search input');
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    const findLibrary = () => [...document.querySelectorAll('.vles-section')].find(section =>
+      section.querySelector('h2')?.textContent.includes('Local videos in your Library'));
+    for (let i = 0; i < 30 && !findLibrary(); i++) await wait(100);
+    const library = findLibrary();
+    library.querySelector('.vles-sec-row button').click();
+    const row = [...document.querySelectorAll('.vles-row')].find(el => el.querySelector('.vles-title')?.textContent === 'Local clip');
+    row.querySelector('button').click();
+    for (let i = 0; i < 30 && !document.querySelector('.vles-local-audio')?.duration; i++) await wait(100);
+    const media = document.querySelector('.vles-local-audio');
+    const offer = document.querySelector('.vles-transcript .vles-offer');
+    const install = offer.querySelector('button').textContent;
+    await media.play();
+    offer.querySelector('button').click();
+    for (let i = 0; i < 30 && offer.querySelector('button').textContent !== 'Transcribe with Whisper'; i++) await wait(100);
+    offer.querySelector('button').click();
+    for (let i = 0; i < 30 && !document.querySelector('.vles-transcript .vles-seg'); i++) await wait(100);
+    const samePlayer = document.querySelector('.vles-local-audio') === media && !media.paused;
+    const transcript = document.querySelector('.vles-seg-text')?.textContent;
+    media.pause();
+    return { duration: media.duration, played: media.currentTime > 0, samePlayer, install, transcript };
+  })()`);
+  assert.deepStrictEqual(localCheck, {
+    duration: 4, played: true, samePlayer: true, install: 'Install Whisper', transcript: 'A sample transcript.',
+  });
+  assert.strictEqual(transcriptionCount, 1, 'Only the explicit action started transcription');
+  const local = handlers.state().videos.find(v => v.source === 'file');
+  const reopened = (await handlers['video-fetch']({ url: local.filePath })).video;
+  assert.strictEqual(reopened.videoId, local.videoId);
+  assert.strictEqual(reopened.segments[0].text, 'A sample transcript.');
 
 
   assert.strictEqual(errors.length, 0, `Errors: ${errors.join(' | ')}`);

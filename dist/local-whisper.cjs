@@ -47,16 +47,12 @@ function runCommand(cmd, args, opts = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts });
     let stderr = '';
+    child.stdout.resume();
     child.stderr.on('data', d => { stderr = (stderr + d.toString()).slice(-1200); });
-    if (opts.signal) {
-      const onAbort = () => { try { child.kill(); } catch { /* ignore */ } reject(new Error('Cancelled')); };
-      if (opts.signal.aborted) { onAbort(); return; }
-      opts.signal.addEventListener('abort', onAbort, { once: true });
-      child.on('exit', () => opts.signal.removeEventListener('abort', onAbort));
-    }
     child.on('error', reject);
-    child.on('exit', code => {
-      if (code === 0) resolve();
+    child.on('close', code => {
+      if (opts.signal?.aborted) reject(new Error('Installation cancelled.'));
+      else if (code === 0) resolve();
       else reject(new Error(`${path.basename(cmd)} failed (${code}): ${stderr.trim() || 'unknown error'}`));
     });
   });
@@ -103,8 +99,8 @@ function createWhisperManager({ dataDirectory, workerScript, signal }) {
     };
   };
 
-  const install = (onUpdate) => {
-    if (installing && installPromise) return installPromise;
+  const runInstall = (onUpdate, setup) => {
+    if (activeJob) throw new Error('Wait for the current transcription to finish.');
     installing = true;
     lastError = null;
     const setStage = (label, pct) => {
@@ -115,36 +111,7 @@ function createWhisperManager({ dataDirectory, workerScript, signal }) {
 
     installPromise = (async () => {
       try {
-        setStage('Checking Python 3.10+…', 5);
-        const py = findSystemPython();
-        if (!py) throw new Error('Python 3.10 or newer is required. Install Python from python.org, then click Install again.');
-
-        fs.mkdirSync(modelsDir, { recursive: true });
-        if (!fs.existsSync(venvPython)) {
-          setStage(`Creating isolated Python ${py.version} environment…`, 15);
-          await runCommand(py.cmd, [...py.prefix, '-m', 'venv', venvDir], { signal });
-        }
-
-        setStage('Installing faster-whisper & yt-dlp…', 35);
-        await runCommand(venvPython, ['-m', 'pip', 'install', '--upgrade', '--no-input', 'faster-whisper', 'yt-dlp'], { signal });
-
-        let cudaOk = false;
-        if (getGpuName()) {
-          setStage('Installing NVIDIA CUDA 12 libraries for GPU Whisper…', 65);
-          try {
-            await runCommand(venvPython, ['-m', 'pip', 'install', '--upgrade', '--no-input', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12'], { signal });
-            cudaOk = true;
-          } catch {
-            // Whisper can run on the CPU without these libraries.
-          }
-        }
-
-        setStage('Verifying faster-whisper…', 90);
-        await runCommand(venvPython, ['-c', 'import faster_whisper, yt_dlp; print("OK")'], { signal });
-        fs.writeFileSync(readyMarker, JSON.stringify({
-          version: 1, cuda: cudaOk, gpuName: getGpuName(), installedAt: new Date().toISOString(),
-        }), 'utf8');
-        setStage(cudaOk ? `Ready (GPU: ${getGpuName()})` : 'Ready (CPU int8)', 100);
+        await setup(setStage);
       } catch (err) {
         lastError = err && err.message ? err.message : String(err);
         stage = '';
@@ -157,8 +124,51 @@ function createWhisperManager({ dataDirectory, workerScript, signal }) {
     return installPromise;
   };
 
+  const install = onUpdate => {
+    if (isInstalled()) return Promise.resolve();
+    if (installing) return installPromise;
+    return runInstall(onUpdate, async setStage => {
+      setStage('Checking Python…', 5);
+      const py = findSystemPython();
+      if (!py) throw new Error('Python 3.10 or newer is required. Install Python from python.org, then click Install again.');
+
+      fs.mkdirSync(modelsDir, { recursive: true });
+      if (!fs.existsSync(venvPython)) {
+        setStage(`Creating a Python ${py.version} environment…`, 15);
+        await runCommand(py.cmd, [...py.prefix, '-m', 'venv', venvDir], { signal });
+      }
+
+      setStage('Installing Whisper and yt-dlp…', 35);
+      await runCommand(venvPython, ['-m', 'pip', 'install', '--upgrade', '--no-input', 'faster-whisper', 'yt-dlp'], { signal });
+      setStage('Checking the installation…', 90);
+      await runCommand(venvPython, ['-c', 'import faster_whisper, yt_dlp'], { signal });
+      fs.writeFileSync(readyMarker, JSON.stringify({ version: 1, cuda: false, installedAt: new Date().toISOString() }), 'utf8');
+      setStage('Ready (CPU)', 100);
+    });
+  };
+
+  const installGpu = onUpdate => {
+    if (!isInstalled()) throw new Error('Install Whisper before enabling GPU support.');
+    const marker = readMarker();
+    if (marker?.cuda) return Promise.resolve();
+    if (installing) return installPromise;
+    const name = getGpuName();
+    if (!name) throw new Error('Whisper GPU support requires an NVIDIA GPU and driver.');
+    return runInstall(onUpdate, async setStage => {
+      setStage('Downloading and installing NVIDIA CUDA libraries…', 20);
+      await runCommand(venvPython, ['-m', 'pip', 'install', '--upgrade', '--no-input', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12'], { signal });
+      setStage('Checking the NVIDIA GPU…', 90);
+      await runCommand(venvPython, [workerScript, '--check-cuda'], { signal });
+      const temp = `${readyMarker}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify({ ...marker, cuda: true, gpuName: name }), 'utf8');
+      fs.renameSync(temp, readyMarker);
+      setStage('Ready (GPU)', 100);
+    });
+  };
+
   const transcribe = async ({ source, target, title, lang, modelSize = 'small', onUpdate }) => {
     if (activeJob) throw new Error('Wait for the current transcription to finish.');
+    if (installing) throw new Error('Wait for Whisper setup to finish.');
     if (!isInstalled()) throw new Error('Local Whisper is not installed yet. Click "Install local Whisper" first.');
     const cfgPath = path.join(os.tmpdir(), `vles-whisper-${process.pid}-${randomUUID()}.json`);
     const marker = readMarker();
@@ -273,7 +283,7 @@ function createWhisperManager({ dataDirectory, workerScript, signal }) {
     });
   };
 
-  return { getStatus, isInstalled, install, transcribe, extractHdFrame };
+  return { getStatus, isInstalled, install, installGpu, transcribe, extractHdFrame };
 }
 
 module.exports = { createWhisperManager };
