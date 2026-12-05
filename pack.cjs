@@ -25,12 +25,14 @@ function copyDir(src, dst) {
 try {
   copyDir(path.join(root, 'dist'), path.join(pluginCopy, 'dist'));
   if (fs.existsSync(path.join(root, 'README.md'))) fs.copyFileSync(path.join(root, 'README.md'), path.join(pluginCopy, 'README.md'));
-  if (fs.existsSync(outZip)) fs.unlinkSync(outZip);
-  const ps = spawnSync('powershell', [
-    '-NoProfile', '-Command',
-    `Compress-Archive -Path '${pluginCopy.replace(/'/g, "''")}' -DestinationPath '${outZip.replace(/'/g, "''")}' -Force`,
+  const zip = path.join(stageRoot, 'package.zip');
+  // LearnHarness's catalog requires forward slashes even for ZIPs made on Windows.
+  const archive = spawnSync(process.platform === 'win32' ? 'tar.exe' : 'bsdtar', [
+    '--format=zip', '-cf', zip, '-C', stageRoot, path.basename(pluginCopy),
   ], { encoding: 'utf8' });
-  if (ps.status !== 0) throw new Error(ps.stderr || 'Compress-Archive failed');
+  if (archive.error) throw archive.error;
+  if (archive.status !== 0) throw new Error(archive.stderr || 'Could not create ZIP');
+  fs.copyFileSync(zip, outZip);
   console.log(`Packed ${outZip} (${(fs.statSync(outZip).size / 1024).toFixed(1)} KB)`);
 } finally {
   fs.rmSync(stageRoot, { recursive: true, force: true });
