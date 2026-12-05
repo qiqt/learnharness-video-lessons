@@ -5,7 +5,7 @@ Watch a video next to its transcript. Click a timestamp to jump back, save a pas
 ## Install
 
 1. Open **Settings → Community plugins** in LearnHarness and copy the plugins folder path.
-2. Clone this repository into that folder as `video-lessons`. If you downloaded a ZIP, rename the extracted folder to `video-lessons`.
+2. Download the [Video Lessons release ZIP](https://github.com/qiqt/learnharness-video-lessons/releases/latest) and extract it into that folder, or clone this repository into it as `video-lessons`.
 3. Check that the manifest is at `video-lessons/dist/manifest.json`. Turn on **Community plugins** if needed, click **Refresh**, and enable **Video Lessons**.
 
 There is no build step. When updating, replace `dist/`, keep `data/`, and restart LearnHarness. Tested with LearnHarness 0.8.0 on Windows.
